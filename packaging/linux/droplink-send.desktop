@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Send with DropLink
+Icon=droplink
+Exec=droplink-app %F
+Terminal=false
+MimeType=application/octet-stream;inode/directory;

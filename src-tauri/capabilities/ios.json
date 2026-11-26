@@ -1,0 +1,1 @@
+{"identifier":"ios-scanner","windows":["main"],"platforms":["iOS"],"permissions":["barcode-scanner:allow-request-permissions","barcode-scanner:allow-scan"]}

@@ -1,0 +1,4 @@
+[workspace]
+members = ["crates/droplink", "src-tauri"]
+default-members = ["crates/droplink"]
+resolver = "2"

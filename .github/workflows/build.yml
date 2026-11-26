@@ -1,0 +1,87 @@
+name: Build and test
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      signed_ios:
+        description: Export a signed iOS application
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundles: deb,rpm,appimage
+          - os: windows-2022
+            bundles: nsis,msi
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - uses: dtolnay/rust-toolchain@stable
+        with: {components: 'clippy,rustfmt'}
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf rpm xvfb xauth dbus-x11 python3-pyatspi
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: npm run tauri -- build --bundles ${{ matrix.bundles }}
+      - if: runner.os == 'Linux'
+        run: |
+          cargo build --release --locked -p droplink --bin droplink
+          xvfb-run -a dbus-run-session -- /usr/bin/python3 tests/linux_desktop.py target/release/droplink-app target/release/droplink
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DropLink-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            target/release/bundle/**/*.deb
+            target/release/bundle/**/*.rpm
+            target/release/bundle/**/*.AppImage
+            target/release/bundle/**/*.msi
+            target/release/bundle/**/*.exe
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: 24, cache: npm}
+      - uses: dtolnay/rust-toolchain@stable
+        with: {targets: 'aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios'}
+      - run: npm ci
+      - run: brew list xcodegen || brew install xcodegen
+      - uses: ruby/setup-ruby@v1
+        with: {ruby-version: "3.3"}
+      - run: ruby platform/ios/configure.rb
+      - run: npm run tauri -- ios build --no-sign --archive-only --ci --target aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DropLink-Xcode-project
+          path: |
+            src-tauri/gen/apple
+            !src-tauri/gen/apple/build
+            !src-tauri/gen/apple/Externals/**/*.a
+      - if: github.event_name == 'workflow_dispatch' && inputs.signed_ios
+        env:
+          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IOS_APP_PROFILE: ${{ secrets.IOS_APP_PROFILE }}
+          IOS_SHARE_PROFILE: ${{ secrets.IOS_SHARE_PROFILE }}
+        run: bash platform/ios/sign.sh
+      - if: github.event_name == 'workflow_dispatch' && inputs.signed_ios
+        uses: actions/upload-artifact@v4
+        with:
+          name: DropLink-signed-IPA
+          if-no-files-found: error
+          path: src-tauri/gen/apple/build/**/*.ipa

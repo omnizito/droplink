@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=DropLink
+Comment=Transfer files privately on your local network
+Exec=droplink-app
+Icon=droplink
+Terminal=false
+Categories=Network;FileTransfer;

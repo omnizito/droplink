@@ -1,0 +1,9 @@
+/target/
+/node_modules/
+/dist/
+/src-tauri/gen/schemas/
+.DS_Store
+/src-tauri/gen/apple/build/
+/src-tauri/gen/apple/Externals/**/*.a
+**/xcuserdata/
+/src-tauri/gen/apple/.tauri/

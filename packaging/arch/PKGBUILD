@@ -1,0 +1,24 @@
+pkgname=droplink
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Private local file transfer over QUIC'
+arch=('x86_64' 'aarch64')
+url='https://github.com/omnizito/droplink'
+license=('MIT')
+depends=('webkit2gtk-4.1' 'libayatana-appindicator' 'libsecret' 'hicolor-icon-theme')
+makedepends=('rust' 'npm' 'pkgconf')
+# Package the current checkout, with Cargo.lock and package-lock.json.
+
+build() {
+  cd "$startdir/../.."
+  npm ci
+  npm run build
+  cargo build --locked --release -p droplink-app --features tauri/custom-protocol
+}
+package() {
+  cd "$startdir/../.."
+  install -Dm755 target/release/droplink-app "$pkgdir/usr/bin/droplink-app"
+  install -Dm644 packaging/linux/droplink.desktop "$pkgdir/usr/share/applications/org.droplink.transfer.desktop"
+  install -Dm644 src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/droplink.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
