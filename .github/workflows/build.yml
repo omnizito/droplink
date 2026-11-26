@@ -1,100 +1,16 @@
-name: Build and test
+name: Package unsigned DropLink IPA
 on:
   push:
-  pull_request:
-  workflow_dispatch:
-    inputs:
-      signed_ios:
-        description: Export a signed iOS application
-        type: boolean
-        default: false
+    branches: [ios-unsigned-v0.1.0]
 permissions:
   contents: read
 jobs:
-  desktop:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            bundles: deb,rpm,appimage
-          - os: windows-2022
-            bundles: nsis,msi
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: {node-version: 24, cache: npm}
-      - uses: dtolnay/rust-toolchain@stable
-        with: {components: 'clippy,rustfmt'}
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev patchelf rpm xvfb xauth dbus-x11 python3-pyatspi
-      - run: npm ci
-      - run: npm run check
-      - run: npm run build
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: npm run tauri -- build --bundles ${{ matrix.bundles }}
-      - if: runner.os == 'Linux'
-        run: |
-          cargo build --release --locked -p droplink --bin droplink
-          xvfb-run -a dbus-run-session -- /usr/bin/python3 tests/linux_desktop.py target/release/droplink-app target/release/droplink
-      - uses: actions/upload-artifact@v4
-        with:
-          name: DropLink-desktop-${{ runner.os }}
-          if-no-files-found: error
-          path: |
-            target/release/bundle/**/*.deb
-            target/release/bundle/**/*.rpm
-            target/release/bundle/**/*.AppImage
-            target/release/bundle/**/*.msi
-            target/release/bundle/**/*.exe
-  release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: desktop
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: DropLink-desktop-*
-          path: installers
-          merge-multiple: true
-      - name: Publish desktop installers
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          cd installers
-          for extension in deb rpm AppImage msi exe; do
-            files=(*."$extension")
-            if (( ${#files[@]} == 0 )); then
-              echo "Missing .$extension installer" >&2
-              exit 1
-            fi
-          done
-          installers=(*.deb *.rpm *.AppImage *.msi *.exe)
-          sha256sum "${installers[@]}" > SHA256SUMS
-          cat > release-notes.md <<'NOTES'
-          DropLink transfers files and folders over a local network using QUIC and TLS 1.3. File transfers support resumable offsets and BLAKE3 integrity verification.
-
-          - Linux x64 packages include DEB, RPM and AppImage.
-          - Windows x64 installers include NSIS EXE and MSI. These builds are unsigned.
-          - iPhone and iPad builds use Xcode and require Apple signing for installation. See the repository build guide.
-
-          Linux file delivery was tested under X11 and Wayland. Physical device transfers across Windows, Linux and iOS remain unverified.
-          NOTES
-          gh release create "$RELEASE_TAG" "${installers[@]}" SHA256SUMS \
-            --verify-tag --title "DropLink $RELEASE_TAG" --notes-file release-notes.md
   ios:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/v0.1.0
       - uses: actions/setup-node@v4
         with: {node-version: 24, cache: npm}
       - uses: dtolnay/rust-toolchain@stable
@@ -102,27 +18,63 @@ jobs:
       - run: npm ci
       - run: brew list xcodegen || brew install xcodegen
       - uses: ruby/setup-ruby@v1
-        with: {ruby-version: "3.3"}
+        with: {ruby-version: '3.3'}
       - run: ruby platform/ios/configure.rb
-      - run: npm run tauri -- ios build --no-sign --archive-only --ci --target aarch64
+      - run: npm run tauri -- ios build --no-sign --ci --target aarch64
+      - name: Verify iOS package and prepare checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir output
+          cp src-tauri/gen/apple/build/arm64/DropLink.ipa output/DropLink_0.1.0_iOS_arm64_unsigned.ipa
+          python3 - <<'PY'
+          import plistlib
+          import subprocess
+          import tempfile
+          import zipfile
+          from pathlib import Path
+
+          ipa = Path('output/DropLink_0.1.0_iOS_arm64_unsigned.ipa')
+          with zipfile.ZipFile(ipa) as package, tempfile.TemporaryDirectory() as directory:
+              assert package.testzip() is None
+              paths = package.namelist()
+              base = 'Payload/DropLink.app/'
+              assert all(p == 'Payload/' or p.startswith(base) for p in paths)
+              assert all('embedded.mobileprovision' not in p and '/_CodeSignature/' not in p for p in paths)
+              main = base + 'Info.plist'
+              share = [p for p in paths if p.startswith(base + 'PlugIns/') and p.endswith('.appex/Info.plist')]
+              assert len(share) == 1
+              for info, bundle in [(main, 'org.droplink.transfer'), (share[0], 'org.droplink.transfer.share')]:
+                  plist = plistlib.loads(package.read(info))
+                  assert plist['CFBundleIdentifier'] == bundle
+                  assert plist['CFBundleSupportedPlatforms'] == ['iPhoneOS']
+                  executable = package.extract(info.rsplit('/', 1)[0] + '/' + plist['CFBundleExecutable'], directory)
+                  arch = subprocess.check_output(['xcrun', 'lipo', '-archs', executable], text=True).strip()
+                  assert arch == 'arm64', arch
+                  print(bundle, arch)
+          PY
+          cd output
+          shasum -a 256 DropLink_0.1.0_iOS_arm64_unsigned.ipa > DropLink_0.1.0_iOS_arm64_unsigned.ipa.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: DropLink-Xcode-project
-          path: |
-            src-tauri/gen/apple
-            !src-tauri/gen/apple/build
-            !src-tauri/gen/apple/Externals/**/*.a
-      - if: github.event_name == 'workflow_dispatch' && inputs.signed_ios
-        env:
-          APPLE_DEVELOPMENT_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          IOS_APP_PROFILE: ${{ secrets.IOS_APP_PROFILE }}
-          IOS_SHARE_PROFILE: ${{ secrets.IOS_SHARE_PROFILE }}
-        run: bash platform/ios/sign.sh
-      - if: github.event_name == 'workflow_dispatch' && inputs.signed_ios
-        uses: actions/upload-artifact@v4
-        with:
-          name: DropLink-signed-IPA
+          name: DropLink-unsigned-IPA
+          path: output/
           if-no-files-found: error
-          path: src-tauri/gen/apple/build/**/*.ipa
+  attach:
+    needs: ios
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: DropLink-unsigned-IPA
+          path: ipa
+      - name: Attach unsigned package to the v0.1.0 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd ipa
+          sha256sum --check DropLink_0.1.0_iOS_arm64_unsigned.ipa.sha256
+          gh release upload v0.1.0 DropLink_0.1.0_iOS_arm64_unsigned.ipa DropLink_0.1.0_iOS_arm64_unsigned.ipa.sha256
