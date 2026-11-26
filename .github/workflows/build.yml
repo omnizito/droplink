@@ -51,16 +51,19 @@ jobs:
             target/release/bundle/**/*.msi
             target/release/bundle/**/*.exe
   release:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/heads/release/v'))
     needs: desktop
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           pattern: DropLink-desktop-*
-          path: installers
+          path: bundles
           merge-multiple: true
       - name: Publish desktop installers
         env:
@@ -70,6 +73,17 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
+          RELEASE_TAG="${RELEASE_TAG#release/}"
+          git diff --exit-code "refs/tags/$RELEASE_TAG" HEAD -- . ':(exclude).github/workflows/build.yml'
+          mkdir installers
+          while IFS= read -r -d '' installer; do
+            name="${installer##*/}"
+            if [[ -e "installers/$name" ]]; then
+              echo "Duplicate installer $name" >&2
+              exit 1
+            fi
+            cp "$installer" "installers/$name"
+          done < <(find bundles -type f -print0)
           cd installers
           for extension in deb rpm AppImage msi exe; do
             files=(*."$extension")
